@@ -1,0 +1,208 @@
+/* Bubble Login V4 */
+:root {
+  --arena: min(78vmin, 900px);
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body { height: 100%; overflow: hidden; }
+
+body {
+  background: radial-gradient(120% 90% at 50% 38%, #2d2f34 0%, #1b1c20 45%, #0e0f11 100%);
+  font-family: "Avenir Next", "Segoe UI", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* fine grain: prevents gradient banding */
+body::after {
+  content: "";
+  position: fixed; inset: 0;
+  pointer-events: none;
+  opacity: .07;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+
+.stage { height: 100%; display: grid; place-items: center; }
+
+/* ---------- Page title and credit ---------- */
+.title, .credit {
+  position: fixed;
+  left: 0; right: 0;
+  height: max(calc((100vh - var(--arena)) / 2), 44px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.title {
+  top: 0;
+  font-size: clamp(13px, 2.6vmin, 28px);
+  font-weight: 500;
+  letter-spacing: .55em;
+  text-indent: .55em;
+  color: #c9ccd2;
+}
+
+.credit {
+  bottom: 0;
+  font-size: clamp(9px, 1.4vmin, 13px);
+  font-weight: 500;
+  letter-spacing: .3em;
+  text-indent: .3em;
+  color: #c3c7cf;
+  text-shadow: 0 0 5px rgba(222, 228, 240, .6), 0 0 14px rgba(196, 206, 228, .35);
+}
+
+/* ---------- Golden arena ---------- */
+.arena {
+  --d: calc(var(--arena) * .15);              /* bubble diameter (JS keeps it in sync) */
+  position: relative;
+  width: var(--arena);
+  height: var(--arena);
+  border-radius: 50%;
+  overflow: hidden;
+  isolation: isolate;
+  background: radial-gradient(circle at 50% 44%, #937130 0%, #7a5d27 28%, #5a431b 58%, #3a2b11 82%, #261b0a 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 214, 140, .10),
+    inset 0 calc(var(--arena) * .03) calc(var(--arena) * .08) rgba(255, 226, 170, .14),
+    inset 0 calc(var(--arena) * -.05) calc(var(--arena) * .12) rgba(0, 0, 0, .55),
+    inset 0 0 calc(var(--arena) * .16) rgba(0, 0, 0, .45),
+    0 calc(var(--arena) * .05) calc(var(--arena) * .12) rgba(0, 0, 0, .55),
+    0 0 calc(var(--arena) * .30) rgba(140, 100, 30, .10);
+}
+
+.arena::before {
+  content: "";
+  position: absolute; inset: 0; z-index: 0;
+  background: radial-gradient(ellipse 58% 38% at 40% 20%, rgba(255, 236, 196, .17), transparent 72%);
+}
+
+.arena::after {
+  content: "";
+  position: absolute; inset: 0; z-index: 0;
+  background: radial-gradient(circle at 50% 50%, transparent 58%, rgba(0, 0, 0, .40) 100%);
+}
+
+/* ---------- Colour palettes (real = emerald, the rest are fakes) ---------- */
+.p-emerald { --c1:#3ee0a5; --c2:#10b981; --c3:#059669; --c4:#047857; --c5:#064e3b; --rim:167,255,220; --gl:16,185,129; --deep:2,44,34; }
+.p-lime    { --c1:#c8f26b; --c2:#84cc16; --c3:#65a30d; --c4:#4d7c0f; --c5:#2a4a08; --rim:226,255,160; --gl:132,204,22; --deep:26,46,5; }
+.p-aqua    { --c1:#67e8f9; --c2:#22b8cf; --c3:#0e90a8; --c4:#0b6b80; --c5:#053845; --rim:170,240,250; --gl:34,184,207; --deep:3,40,50; }
+.p-forest  { --c1:#5ecb7f; --c2:#22a04d; --c3:#16803c; --c4:#14632f; --c5:#073318; --rim:170,240,190; --gl:34,160,77; --deep:3,36,18; }
+
+/* ---------- Light & shadow cast onto the arena ---------- */
+.cast {
+  position: absolute;
+  left: 50%; top: 50%;
+  pointer-events: none;
+  border-radius: 50%;
+  will-change: transform;
+}
+
+.shadow {
+  z-index: 1;
+  width: calc(var(--d) * 1.25);
+  height: calc(var(--d) * 1.25);
+  margin: calc(var(--d) * -.625) 0 0 calc(var(--d) * -.625);
+  background: radial-gradient(ellipse at 50% 50%, rgba(12, 7, 0, .55) 0%, rgba(12, 7, 0, .22) 45%, transparent 72%);
+  filter: blur(calc(var(--d) * .05));
+}
+
+.glow {
+  z-index: 2;
+  width: calc(var(--d) * 2.7);
+  height: calc(var(--d) * 2.7);
+  margin: calc(var(--d) * -1.35) 0 0 calc(var(--d) * -1.35);
+  mix-blend-mode: screen;
+  background: radial-gradient(circle, rgba(var(--gl), .30) 0%, rgba(var(--gl), .13) 34%, transparent 68%);
+}
+
+/* ---------- Bubble ---------- */
+.bubble {
+  position: absolute;
+  z-index: 3;
+  left: 50%; top: 50%;
+  width: var(--d);
+  height: var(--d);
+  margin: calc(var(--d) / -2) 0 0 calc(var(--d) / -2);
+  border-radius: 50%;
+  touch-action: none;
+  outline: none;
+  cursor: pointer;
+  will-change: transform;
+  background:
+    radial-gradient(circle at 71% 75%, rgba(255, 255, 255, .22) 0, rgba(255, 255, 255, 0) 7%),
+    radial-gradient(circle at 50% 50%, rgba(var(--deep), 0) 50%, rgba(var(--deep), .55) 100%),
+    radial-gradient(circle at 36% 30%, var(--c1) 0%, var(--c2) 30%, var(--c3) 58%, var(--c4) 80%, var(--c5) 100%);
+  box-shadow:
+    inset 0 0 calc(var(--d) * .10) calc(var(--d) * .01) rgba(var(--rim), .55),
+    inset calc(var(--d) * -.03) calc(var(--d) * -.07) calc(var(--d) * .12) rgba(var(--deep), .65),
+    inset calc(var(--d) * .02) calc(var(--d) * .05) calc(var(--d) * .09) rgba(255, 255, 255, .26),
+    0 0 calc(var(--d) * .25) rgba(var(--gl), .38),
+    0 0 calc(var(--d) * .70) rgba(var(--gl), .16);
+}
+
+.bubble::before {
+  content: "";
+  position: absolute;
+  left: 15%; top: 8%;
+  width: 46%; height: 27%;
+  border-radius: 50%;
+  transform: rotate(-32deg);
+  background: radial-gradient(ellipse at 42% 32%, rgba(255, 255, 255, .92), rgba(255, 255, 255, .28) 48%, rgba(255, 255, 255, 0) 74%);
+  filter: blur(calc(var(--d) * .012));
+}
+
+.bubble::after {
+  content: "";
+  position: absolute;
+  left: 20%; bottom: 5%;
+  width: 60%; height: 30%;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at 50% 100%, rgba(253, 224, 140, .50), rgba(253, 224, 140, 0) 70%);
+  filter: blur(calc(var(--d) * .02));
+}
+
+.bubble:focus-visible {
+  outline: 2px solid rgba(220, 255, 240, .75);
+  outline-offset: calc(var(--d) * .05);
+}
+
+/* appear / disappear */
+.spawn { animation: spawn .6s ease-out both; }
+.pop   { animation: pop .3s ease-out forwards; pointer-events: none; }
+
+@keyframes spawn { from { opacity: 0; scale: .5; } to { opacity: 1; scale: 1; } }
+@keyframes pop   { to { opacity: 0; scale: 1.35; filter: blur(3px) brightness(1.4); } }
+
+/* success */
+.dim { opacity: .3; transition: opacity .6s ease; }
+.bubble.won { animation: won 2.4s ease-in-out infinite; }
+@keyframes won { 0%, 100% { filter: brightness(1); } 50% { filter: brightness(1.2) saturate(1.1); } }
+
+/* ---------- Notice ---------- */
+.notice {
+  position: absolute;
+  z-index: 5;
+  left: 50%; top: 50%;
+  width: 70%;
+  transform: translate(-50%, -50%);
+  text-align: center;
+  pointer-events: none;
+  font-size: calc(var(--arena) * .022);
+  font-weight: 600;
+  letter-spacing: .22em;
+  text-indent: .22em;
+  line-height: 1.7;
+  color: rgba(236, 255, 247, .95);
+  text-shadow: 0 1px 10px rgba(2, 30, 22, .95), 0 0 24px rgba(2, 30, 22, .8);
+  opacity: 1;
+  transition: opacity .9s ease;
+}
+
+.notice.off { opacity: 0; }
+.notice.win { font-size: calc(var(--arena) * .04); }
