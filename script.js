@@ -7,24 +7,125 @@
 
   const arena = document.getElementById('arena');
   const notice = document.getElementById('notice');
+  const menu = document.getElementById('menu');
+  const panel = document.getElementById('again');
+  const againText = document.getElementById('againText');
+  const againBtns = document.getElementById('againBtns');
+  const soundBtn = document.getElementById('sound');
 
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const DEF = reduced ? 0.5 : 1;
   const STEP = 1 / 120;
   const MAX_FRAME = 0.05;
-  const RADIUS_RATIO = 0.15;            // bubble radius as a fraction of arena radius
-  const FAKE_PALETTES = ['p-lime', 'p-aqua', 'p-forest'];
+  const MODES = {
+    easy: { count: 3, ratio: 0.15, ring: 0.40, fakes: ['p-lime', 'p-aqua', 'p-forest'] },
+    hard: { count: 6, ratio: 0.12, ring: 0.52, fakes: ['p-lime', 'p-aqua', 'p-forest', 'p-olive', 'p-teal'] }
+  };
+  let mode = MODES.easy;
 
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
   const smooth = t => t * t * (3 - 2 * t);
   const rand = (a, b) => a + Math.random() * (b - a);
 
   let R = 0, r = 0, cx = 0, cy = 0;
-  let state = 'playing';                // 'playing' | 'won'
+  let state = 'menu';                   // 'menu' | 'playing' | 'won'
   let awake = false;
+  let gameId = 0, raf = 0, hits = 0;
+  let lastType = 'mouse', touching = false, lastTouchUp = -1e9;   // touch support
   const bubs = [];
 
-  const cur = { x: 0, y: 0, sx: 0, sy: 0, vx: 0, vy: 0, t: 0, active: false };
+  const cur = { x: 0, y: 0, sx: 0, sy: 0, vx: 0, vy: 0, t: 0, active: false, land: 0 };
+
+  // ---------- sound (Web Audio, synthesised: no audio files needed) ----------
+  const Sound = (() => {
+    let ac = null, master = null, slideG = null, slideF = null, noise = null;
+    let muted = false, lastHit = 0;
+
+    function init() {
+      if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      ac = new AC();
+      master = ac.createGain();
+      master.gain.value = muted ? 0 : 0.9;
+      master.connect(ac.destination);
+      noise = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate);
+      const d = noise.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      const src = ac.createBufferSource();
+      src.buffer = noise; src.loop = true;
+      slideF = ac.createBiquadFilter(); slideF.type = 'bandpass'; slideF.frequency.value = 500; slideF.Q.value = 0.9;
+      slideG = ac.createGain(); slideG.gain.value = 0;
+      src.connect(slideF); slideF.connect(slideG); slideG.connect(master);
+      src.start();
+    }
+
+    // underwater "whoosh" that follows how fast the bubbles are moving
+    function slide(level) {
+      if (!ac) return;
+      const t = ac.currentTime;
+      slideG.gain.setTargetAtTime(level * 0.085, t, 0.06);
+      slideF.frequency.setTargetAtTime(280 + level * 900, t, 0.06);
+    }
+
+    function pop() {
+      if (!ac) return;
+      const t = ac.currentTime, f = rand(0.85, 1.2);
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(380 * f, t);
+      o.frequency.exponentialRampToValueAtTime(1250 * f, t + 0.045);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.32, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.13);
+      o.connect(g); g.connect(master); o.start(t); o.stop(t + 0.15);
+      const n = ac.createBufferSource(), hp = ac.createBiquadFilter(), ng = ac.createGain();
+      n.buffer = noise; hp.type = 'highpass'; hp.frequency.value = 2500;
+      ng.gain.setValueAtTime(0.18, t); ng.gain.exponentialRampToValueAtTime(0.001, t + 0.045);
+      n.connect(hp); hp.connect(ng); ng.connect(master); n.start(t, Math.random() * 1.5, 0.06);
+    }
+
+    function spawn() {
+      if (!ac) return;
+      const t = ac.currentTime, o = ac.createOscillator(), g = ac.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(720, t);
+      o.frequency.exponentialRampToValueAtTime(260, t + 0.16);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.08, t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.2);
+      o.connect(g); g.connect(master); o.start(t); o.stop(t + 0.22);
+    }
+
+    // soft thud when bubbles bump each other or the wall
+    function hit(strength) {
+      if (!ac) return;
+      const t = ac.currentTime;
+      if (t - lastHit < 0.07) return;
+      lastHit = t;
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(200, t);
+      o.frequency.exponentialRampToValueAtTime(110, t + 0.09);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.05 + 0.12 * strength, t + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.11);
+      o.connect(g); g.connect(master); o.start(t); o.stop(t + 0.13);
+    }
+
+    function toggle() {
+      muted = !muted;
+      if (master) master.gain.setTargetAtTime(muted ? 0 : 0.9, ac.currentTime, 0.03);
+      soundBtn.textContent = muted ? 'SOUND OFF' : 'SOUND ON';
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!ac) return;
+      if (document.hidden) ac.suspend(); else ac.resume();
+    });
+
+    return { init, slide, pop, spawn, hit, toggle };
+  })();
 
   // ---------- geometry ----------
   function measure() {
@@ -38,7 +139,7 @@
         o.hx *= k; o.hy *= k;
       }
     }
-    R = nR; r = R * RADIUS_RATIO;
+    R = nR; r = R * mode.ratio;
     cx = rect.left + nR; cy = rect.top + nR;
     arena.style.setProperty('--d', (r * 2).toFixed(2) + 'px');
   }
@@ -81,28 +182,38 @@
   }
 
   function popFake(o) {
+    const gid = gameId;
+    Sound.pop();
     bubs.splice(bubs.indexOf(o), 1);
     for (const e of [o.el, o.gl, o.sh]) { e.classList.remove('spawn'); e.classList.add('pop'); }
     setTimeout(() => { o.el.remove(); o.gl.remove(); o.sh.remove(); }, 320);
     setTimeout(() => {
-      if (state !== 'playing') return;
+      if (state !== 'playing' || gid !== gameId) return;
       const spot = freeSpot();
       const used = bubs.map(b => b.pal);
-      const choices = FAKE_PALETTES.filter(p => !used.includes(p));
-      const pal = (choices.length ? choices : FAKE_PALETTES)[Math.floor(Math.random() * (choices.length || 3))];
+      const choices = mode.fakes.filter(p => !used.includes(p));
+      const list = choices.length ? choices : mode.fakes;
+      const pal = list[Math.floor(Math.random() * list.length)];
       const n = create(pal, false, spot.x, spot.y, o.hx, o.hy, true);
       n.pal = pal;
+      Sound.spawn();
     }, 450);
   }
 
   function win(o) {
     state = 'won';
+    document.body.dataset.state = state;
     o.el.classList.add('won');
     for (const b of bubs) if (b !== o) for (const e of [b.el, b.gl, b.sh]) e.classList.add('dim');
     notice.textContent = 'YOU HAVE LOGGED IN';
     notice.classList.add('win');
     notice.classList.remove('off');
     cur.active = false;
+    Sound.slide(0);
+    const gid = gameId;
+    againText.textContent = 'WANT TO LOG IN AGAIN ??';
+    againBtns.style.display = '';
+    setTimeout(() => { if (gid === gameId && state === 'won') panel.classList.add('show'); }, 900);
   }
 
   // ---------- physics ----------
@@ -114,6 +225,7 @@
     cur.sy += (cur.y - cur.sy) * a;
     const cd = Math.exp(-dt / 0.09);
     cur.vx *= cd; cur.vy *= cd;
+    cur.land *= Math.exp(-dt / 0.15);
 
     const L = R - r - R * 0.012;
     const zw = r * 0.8;
@@ -136,7 +248,7 @@
         if (d < reach) {
           let ex = dx / d, ey = dy / d;
           const f = 1 - d / reach;
-          const closing = Math.max(0, cur.vx * ex + cur.vy * ey);
+          const closing = Math.max(0, cur.vx * ex + cur.vy * ey, cur.land * r * 14);
           const boost = 1 + Math.min(closing / (r * 9), 2.2);
 
           const p = Math.hypot(o.x, o.y);
@@ -211,6 +323,7 @@
               const j2 = -(1 + 0.55) * rel / 2;
               A.vx -= nx * j2; A.vy -= ny * j2;
               B.vx += nx * j2; B.vy += ny * j2;
+              hits = Math.max(hits, -rel / (r * 8));
               A.impact += -rel / (r * 14) * 0.7;
               B.impact += -rel / (r * 14) * 0.7;
             }
@@ -225,6 +338,7 @@
           const vn = o.vx * nx + o.vy * ny;
           if (vn > 0) {
             o.vx -= nx * vn * 1.3; o.vy -= ny * vn * 1.3;
+            hits = Math.max(hits, vn / (r * 8));
             o.impact += vn / (r * 14);
           }
         }
@@ -274,6 +388,7 @@
     const sx = 1 + o.s, sy = 1 / sx;
     const br = 1 + 0.008 * Math.sin(t * 1.9 + o.ph);
     const A = o.ang + o.wob;
+    o.dx = x; o.dy = y;                       // drawn position, used for touch hit-testing
     const X = x.toFixed(2), Y = y.toFixed(2);
     o.el.style.transform =
       `translate3d(${X}px,${Y}px,0) rotate(${A.toFixed(4)}rad) ` +
@@ -298,14 +413,23 @@
       deform(o, dt, vx, vy);
       draw(o, x, y, now / 1000);
     }
-    if (state === 'playing') requestAnimationFrame(frame);
+    if (hits > 0.35) Sound.hit(clamp(hits, 0, 1));
+    hits = 0;
+    if (bubs.length) {
+      let sum = 0;
+      for (const o of bubs) sum += Math.hypot(o.vx, o.vy);
+      Sound.slide(Math.pow(clamp((sum / bubs.length - r * 1.5) / (r * 9), 0, 1), 1.2));
+    }
+    if (state === 'playing') raf = requestAnimationFrame(frame);
   }
 
   // ---------- interaction ----------
   function wake() {
-    if (awake) return;
+    if (awake || state !== 'playing') return;
     awake = true;
-    setTimeout(() => { if (state === 'playing') notice.classList.add('off'); }, 3500);
+    const gid = gameId;
+    setTimeout(() => { if (state === 'playing' && gid === gameId) notice.classList.add('off'); },
+      lastType === 'touch' ? 6500 : 3500);
   }
 
   window.addEventListener('pointermove', e => {
@@ -324,19 +448,50 @@
   }, { passive: true });
 
   window.addEventListener('pointerdown', e => {
+    lastType = e.pointerType;
     if (state !== 'playing') return;
     cur.x = cur.sx = e.clientX; cur.y = cur.sy = e.clientY;
     cur.t = e.timeStamp; cur.active = true;
+    if (e.pointerType === 'touch') {
+      touching = !(e.target.closest && e.target.closest('button'));
+      cur.vx = cur.vy = 0;
+      cur.land = 1;
+      // a landing finger startles nearby bubbles at once
+      const fx = e.clientX - cx, fy = e.clientY - cy, reach = r * 4.4;
+      for (const o of bubs) {
+        const dx = o.x - fx, dy = o.y - fy, d = Math.hypot(dx, dy) || 0.001;
+        if (d < reach) { const k = r * 10 * (1 - d / reach) / d; o.vx += dx * k; o.vy += dy * k; }
+      }
+    }
     wake();
   }, { passive: true });
 
-  const lose = e => { if (e.pointerType === 'touch') cur.active = false; };
-  window.addEventListener('pointerup', lose);
+  const lose = e => { if (e.pointerType === 'touch') { cur.active = false; touching = false; } };
   window.addEventListener('pointercancel', lose);
+
+  // touch: lifting the finger is the "click" - it counts if it lands on a bubble
+  window.addEventListener('pointerup', e => {
+    if (e.pointerType !== 'touch') return;
+    cur.active = false;
+    const was = touching;
+    touching = false;
+    if (!was || state !== 'playing') return;
+    lastTouchUp = performance.now();
+    const ux = e.clientX - cx, uy = e.clientY - cy;
+    for (const o of bubs) {
+      if (Math.hypot(ux - o.dx, uy - o.dy) < r * 1.05) {
+        if (o.real) win(o); else popFake(o);
+        break;
+      }
+    }
+  });
+
+  window.addEventListener('contextmenu', e => { if (lastType === 'touch') e.preventDefault(); });
   document.addEventListener('mouseleave', () => { cur.active = false; });
 
   window.addEventListener('click', e => {
     if (state !== 'playing') return;
+    if (e.pointerType === 'touch' || performance.now() - lastTouchUp < 700) return;   // touch handled on pointerup
     const o = e.target && e.target._o;
     if (!o || !bubs.includes(o)) return;
     if (o.real) win(o); else popFake(o);
@@ -355,20 +510,78 @@
 
   window.addEventListener('resize', measure);
 
-  // ---------- start ----------
-  measure();
-  const base = rand(0, Math.PI * 2);
-  const realSlot = Math.floor(Math.random() * 3);
-  const fakes = FAKE_PALETTES.slice().sort(() => Math.random() - 0.5);
-  let f = 0;
-  for (let i = 0; i < 3; i++) {
-    const ang = base + (i * Math.PI * 2) / 3;
-    const hx = Math.cos(ang) * R * 0.4, hy = Math.sin(ang) * R * 0.4;
-    const real = i === realSlot;
-    const pal = real ? 'p-emerald' : fakes[f++];
-    const o = create(pal, real, hx, hy, hx, hy, false);
-    o.pal = pal;
-    draw(o, o.x, o.y, 0);
+  window.addEventListener('keydown', e => {
+    if (e.repeat) return;
+    if (e.key === 'm' || e.key === 'M') Sound.toggle();
+    if (e.key === 'Escape' && state !== 'menu') showMenu();   // end the round
+  });
+  soundBtn.addEventListener('click', () => { Sound.init(); Sound.toggle(); soundBtn.blur(); });
+
+  // ---------- game flow ----------
+  function clearGame() {
+    for (const o of bubs) { o.el.remove(); o.gl.remove(); o.sh.remove(); }
+    bubs.length = 0;
   }
-  requestAnimationFrame(t => { last = t; frame(t); });
+
+  function showMenu() {
+    state = 'menu';
+    document.body.dataset.state = state;
+    gameId++;
+    Sound.slide(0);
+    clearGame();
+    notice.classList.add('off');
+    panel.classList.remove('show');
+    menu.classList.remove('hidden');
+  }
+
+  function startGame(key) {
+    gameId++;
+    mode = MODES[key];
+    clearGame();
+    state = 'playing';
+    document.body.dataset.state = state;
+    awake = false;
+    menu.classList.add('hidden');
+    panel.classList.remove('show');
+    notice.textContent = 'PRESS CORRECT GREEN EMERALD TO LOGIN' +
+      (lastType === 'touch' ? '\nDRAG TO CHASE - LIFT YOUR FINGER ON A BUBBLE TO SELECT' : '');
+    notice.classList.remove('off', 'win');
+    measure();
+
+    const n = mode.count;
+    const base = rand(0, Math.PI * 2);
+    const realSlot = Math.floor(Math.random() * n);
+    const fakes = mode.fakes.slice().sort(() => Math.random() - 0.5);
+    let f = 0;
+    for (let i = 0; i < n; i++) {
+      const ang = base + (i * Math.PI * 2) / n;
+      const hx = Math.cos(ang) * R * mode.ring, hy = Math.sin(ang) * R * mode.ring;
+      const real = i === realSlot;
+      const pal = real ? 'p-emerald' : fakes[f++];
+      const o = create(pal, real, hx, hy, hx, hy, true);
+      o.pal = pal;
+      draw(o, o.x, o.y, 0);
+    }
+    Sound.init();
+    cancelAnimationFrame(raf);
+    acc = 0;
+    raf = requestAnimationFrame(t => { last = t; frame(t); });
+  }
+
+  menu.querySelectorAll('[data-mode]').forEach(btn =>
+    btn.addEventListener('click', () => { Sound.init(); startGame(btn.dataset.mode); }));
+
+  document.getElementById('yes').addEventListener('click', showMenu);
+  document.getElementById('no').addEventListener('click', () => {
+    againText.textContent = 'THANK YOU';
+    againBtns.style.display = 'none';
+    const gid = gameId;
+    setTimeout(() => { if (gid === gameId) panel.classList.remove('show'); }, 2200);
+  });
+
+  document.getElementById('end').addEventListener('click', () => { if (state !== 'menu') showMenu(); });
+
+  // ---------- start ----------
+  document.body.dataset.state = state;
+  measure();
 })();
